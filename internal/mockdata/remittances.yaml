@@ -1,0 +1,11 @@
+# The kinds of remittance line the demo feed sends, in turn (it numbers them line-1001, 1002, ...).
+# Edit live: re-read on every tick.
+# contracted: what the contract says we should be paid (a contract lookup in production).
+# |paid - contracted| <= $1 posts on its own; anything else goes to review.
+- {payer: payer-a, service_code: "99213", contracted: 85.00, paid: 85.00, reason_codes: [CO-45]}
+- {payer: payer-b, service_code: "71046", contracted: 60.00, paid: 59.60, reason_codes: [CO-45]}
+- {payer: payer-a, service_code: "99214", contracted: 125.00, paid: 125.00, reason_codes: [CO-45]}
+# Bundled into another procedure: underpaid by $4,400.
+- {payer: payer-b, service_code: "27447", contracted: 12700.00, paid: 8300.00, reason_codes: [CO-45, CO-97]}
+# Denied as not medically necessary, by an insurer that never answers appeals.
+- {payer: payer-c, service_code: "45378", contracted: 850.00, paid: 0.00, reason_codes: [CO-50]}

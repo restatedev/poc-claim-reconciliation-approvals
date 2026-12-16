@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Claim reconciliation worklist</title>
+<style>
+  :root { --bg:#0f1216; --panel:#171b21; --line:#262c35; --text:#dfe4ea; --dim:#8a94a3; --accent:#5aa9ff;
+          --ok:#3fbf7f; --warn:#e6b450; --bad:#ef6b6b; --violet:#a78bfa; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; gap:16px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0 auto 0 0; font-weight:600; }
+  select, input, button { font:inherit; color:var(--text); background:#0b0e12; border:1px solid var(--line); border-radius:6px; padding:6px 8px; }
+  label { color:var(--dim); font-size:12px; }
+  a { color:var(--accent); }
+  #banner { display:none; padding:8px 20px; background:#3a2a10; color:var(--warn); border-bottom:1px solid #5a4318; }
+  main { display:grid; grid-template-columns: 340px 1fr; height: calc(100vh - 55px); }
+  aside { border-right:1px solid var(--line); overflow:auto; }
+  .tabs { display:flex; border-bottom:1px solid var(--line); }
+  .tabs button { flex:1; border:0; border-radius:0; background:none; padding:10px 2px; color:var(--dim); cursor:pointer; border-bottom:2px solid transparent; }
+  .tabs button.on { color:var(--text); border-bottom-color:var(--accent); }
+  .tabs .n { display:inline-block; min-width:18px; margin-left:4px; padding:0 5px; border-radius:9px; background:var(--line); font-size:11px; }
+  .row { padding:10px 16px; border-bottom:1px solid var(--line); cursor:pointer; display:grid; grid-template-columns:1fr auto; gap:2px 8px; }
+  .row:hover { background:#1b2028; } .row.sel { background:#1d2632; }
+  .row .id { font-weight:600; } .row .sub { color:var(--dim); font-size:12px; grid-column:1 / -1; }
+  .empty { padding:24px 16px; color:var(--dim); }
+  .badge { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; white-space:nowrap; background:var(--line); }
+  .b-awaiting_review { background:#16314f; color:var(--accent); }
+  .b-escalated { background:#4a1f22; color:var(--bad); }
+  .b-awaiting_insurer { background:#2c2450; color:var(--violet); }
+  .b-closed { background:#173826; color:var(--ok); }
+  section#detail { overflow:auto; padding:20px 28px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .card h3 { margin:0 0 10px; font-size:13px; color:var(--dim); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .facts { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px 16px; }
+  .facts div span { display:block; color:var(--dim); font-size:12px; }
+  .neg { color:var(--bad); }
+  .letter { white-space:pre-wrap; background:#0b0e12; border:1px solid var(--line); border-radius:6px; padding:10px; }
+  .actions { display:flex; gap:10px; align-items:center; margin-top:12px; flex-wrap:wrap; }
+  button.primary { background:var(--accent); color:#06121f; border-color:var(--accent); font-weight:600; cursor:pointer; }
+  button.danger { background:none; color:var(--bad); border-color:#5a2a2d; cursor:pointer; }
+  #note { flex:1; min-width:220px; }
+  .msg { margin-top:10px; font-size:13px; } .msg.ok { color:var(--ok); } .msg.bad { color:var(--bad); } .msg.wait { color:var(--warn); }
+  h2 { margin:0 0 14px; font-size:20px; display:flex; gap:12px; align-items:center; }
+  h2 a { font-size:13px; font-weight:400; margin-left:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Claim reconciliation worklist</h1>
+  <label>Acting as <select id="me"><option>alice</option><option>bob</option></select></label>
+</header>
+<div id="banner">Service unreachable: showing the last known state. Clicks are still accepted by Restate and take effect when the service is back.</div>
+<main>
+  <aside>
+    <div class="tabs" id="tabs"></div>
+    <div id="list"></div>
+  </aside>
+  <section id="detail"><div class="empty">Select a case.</div></section>
+</main>
+<script>
+// Every read and every click goes straight to Restate handlers (through a same-origin pass-through):
+// Worklist/review/list for the queue, Feed/main/list for the most recent lines, ClaimReconciliation/<line>/status for a case, and
+// ClaimReconciliation/<line>/approve|reject for decisions. There is no other task store.
+const DECIDING = ["awaiting_review", "escalated"];
+const S = { cfg: null, me: "alice", tab: "review", queue: [], fed: [], cases: {}, sel: null, formKey: null, msg: {} };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const money = (n) => (n < 0 ? "-" : "") + "$" + Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const label = (s) => String(s ?? "").replaceAll("_", " ");
+
+async function get(path, ms = 2500) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+  try { const r = await fetch(path, { signal: ctl.signal }); if (!r.ok) throw new Error(r.status); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+
+async function poll() {
+  // One poll at a time. While the service is down the first call times out and stops the poll:
+  // each request that times out stays queued in Restate and runs once the service is back.
+  if (S.polling) return; S.polling = true;
+  try {
+    S.queue = await get("/restate/call/Worklist/review/list");
+    if (S.tab === "all") S.fed = await get("/restate/call/Feed/main/list");
+    const ids = new Set(visibleIds()); if (S.sel) ids.add(S.sel);
+    const st = await Promise.all([...ids].map((id) => get(`/restate/call/ClaimReconciliation/${id}/status`)));
+    [...ids].forEach((id, i) => (S.cases[id] = st[i]));
+    S.down = false;
+  } catch (e) { S.down = true; }
+  S.polling = false;
+  $("banner").style.display = S.down ? "block" : "none";
+  render();
+}
+
+const visibleIds = () => (S.tab === "all" ? S.fed : S.queue);
+
+function render() {
+  $("tabs").innerHTML = [["review", `To review<span class="n">${S.queue.length}</span>`], ["all", "Recent lines"]].map(([t, name]) =>
+    `<button class="${S.tab === t ? "on" : ""}" onclick="S.tab='${t}';poll()">${name}</button>`).join("");
+  const ids = visibleIds();
+  $("list").innerHTML = ids.length ? ids.map((id) => {
+    const c = S.cases[id], l = c?.line;
+    return `<div class="row ${S.sel === id ? "sel" : ""}" onclick="select('${id}')">
+      <span class="id">${id}</span><span class="badge b-${c?.status}">${label(c?.status)}</span>
+      ${l ? `<span class="sub">${esc(l.payer)} · ${esc(l.service_code)} · ${money(l.paid - l.contracted)}${c.outcome ? " · " + label(c.outcome) : ""}</span>` : ""}</div>`;
+  }).join("") : `<div class="empty">Nothing to review.</div>`;
+  renderDetail();
+}
+
+function select(id) { S.sel = id; S.formKey = null; poll(); }
+
+function renderDetail() {
+  const c = S.cases[S.sel];
+  if (!c || !c.line) { $("detail").innerHTML = `<div class="empty">${S.sel ? "Loading..." : "Select a case."}</div>`; return; }
+  const key = `${S.sel}|${c.round}|${DECIDING.includes(c.status)}`;
+  if (key !== S.formKey) {
+    // Rebuild the panel only when the case moves on, so polling never wipes a note being typed.
+    S.formKey = key;
+    const l = c.line, p = c.proposal;
+    $("detail").innerHTML = `
+      <h2>${l.id} <span class="badge" id="d-status"></span>
+        <a href="${S.cfg.restate_ui}/invocations/${c.invocation}" target="_blank">Journal in the Restate UI ↗</a></h2>
+      <div class="card"><h3>Remittance line</h3><div class="facts">
+        <div><span>Payer</span>${esc(l.payer)}</div><div><span>Service code</span>${esc(l.service_code)}</div>
+        <div><span>Reason codes</span>${esc(l.reason_codes.join(", "))}</div>
+        <div><span>Contracted</span>${money(l.contracted)}</div><div><span>Paid</span>${money(l.paid)}</div>
+        <div><span>Variance</span><b class="${l.paid < l.contracted ? "neg" : ""}">${money(l.paid - l.contracted)}</b></div></div></div>
+      ${p ? `<div class="card"><h3>Agent proposal · round ${c.round}</h3>
+        <p>${esc(p.rationale)}</p>
+        <div class="letter">${esc(p.letter)}</div>
+        ${DECIDING.includes(c.status) ? `<div class="actions">
+          <button class="primary" onclick="decide('approve')">Approve and submit</button>
+          <input id="note" placeholder="Note for the agent (required to reject)">
+          <button class="danger" onclick="decide('reject')">Reject</button></div>` : ""}
+        <div class="msg" id="d-msg"></div></div>` : ""}`;
+  }
+  $("d-status").className = `badge b-${c.status}`;
+  $("d-status").textContent = label(c.status) + (c.outcome ? ` · ${label(c.outcome)}` : "");
+  const msg = S.msg[S.sel]; if (msg && $("d-msg")) { $("d-msg").className = "msg " + msg.cls; $("d-msg").textContent = msg.text; }
+}
+
+async function decide(handler) {
+  const id = S.sel, body = { round: S.cases[id].round, by: S.me };
+  if (handler === "reject") {
+    body.note = $("note").value.trim();
+    if (!body.note) { S.msg[id] = { cls: "bad", text: "Add a note for the agent to reject." }; return renderDetail(); }
+  }
+  // Fire-and-forget into Restate, then wait for the handler's answer. If the service is down,
+  // Restate holds the request and runs it when the service is back.
+  const r = await fetch(`/restate/send/ClaimReconciliation/${id}/${handler}`, {
+    method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) });
+  const { invocationId } = await r.json();
+  S.msg[id] = { cls: "wait", text: "Sent to Restate, waiting for the workflow..." }; renderDetail();
+  try {
+    const res = await get(`/restate/attach/${invocationId}`, 4000);
+    S.msg[id] = res.accepted ? { cls: "ok", text: `${handler === "approve" ? "Approved" : "Rejected"} by ${body.by}.` } : { cls: "bad", text: `Not applied: ${res.reason}` };
+  } catch (e) {
+    S.msg[id] = { cls: "wait", text: "Accepted by Restate; the service is not answering, so it will apply when the service is back." };
+    get(`/restate/attach/${invocationId}`, 600000).then(poll, () => {});
+  }
+  poll();
+}
+
+$("me").onchange = (e) => (S.me = e.target.value);
+if (location.hash) S.sel = location.hash.slice(1);
+(async () => { S.cfg = await get("/config"); poll(); setInterval(poll, 2000); })();
+</script>
+</body>
+</html>

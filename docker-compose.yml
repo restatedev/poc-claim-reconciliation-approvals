@@ -1,0 +1,35 @@
+name: poc-claim-reconciliation-approvals
+
+services:
+  restate:
+    image: docker.restate.dev/restatedev/restate:1.8.1
+    ports:
+      - "8080:8080"   # ingress
+      - "9070:9070"   # admin API + UI
+
+  service:
+    build: .
+    environment:
+      RESTATE_INGRESS: http://restate:8080   # the mock clearinghouse lives behind Restate's ingress
+    volumes:
+      - ./internal/mockdata:/app/internal/mockdata   # edit demo data live
+
+  # Worklist UI: http://localhost:3000. Same image, different entrypoint; reads and acts only
+  # through Restate's ingress.
+  ui:
+    build: .
+    command: ["python", "-m", "internal.ui.server"]
+    environment:
+      RESTATE_INGRESS: http://restate:8080
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./internal/ui:/app/internal/ui   # edit the page live
+
+  # Registers the service with Restate, then starts the demo feed of remittance lines.
+  # Idempotent: safe to run on every `up`.
+  bootstrap:
+    build: .
+    command: ["python", "-m", "internal.bootstrap"]
+    depends_on: [restate, service]
+    restart: "no"

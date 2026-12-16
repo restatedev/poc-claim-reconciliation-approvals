@@ -1,0 +1,16 @@
+# Canned "LLM" answers per reason code. Round 1 uses the first entry; each rejection moves to the
+# next one (the last repeats). Placeholders: any remittance field, shortfall.
+# Edit live: re-read on every call.
+CO-97: # bundled into another service
+  - rationale: "CO-97: the payer bundled service {service_code} into another procedure. Appeal with modifier 59 to show it was distinct; ${shortfall:,.2f} at stake."
+    letter: "Re: claim line {id}. Service {service_code} was a distinct procedure (modifier 59) and should not have been bundled (CO-97). Please pay the remaining ${shortfall:,.2f} of the contracted ${contracted:,.2f}."
+  - rationale: "Appeal the bundling decision with the operative report attached; ${shortfall:,.2f} at stake."
+    letter: "Re: claim line {id}. We appeal the bundling of service {service_code} (CO-97). The attached operative report documents a separate procedure. Please pay the remaining ${shortfall:,.2f}."
+CO-50: # not medically necessary
+  - rationale: "CO-50 denial (not medically necessary). The chart supports medical necessity; appeal with clinical notes. ${shortfall:,.2f} at stake."
+    letter: "Re: claim line {id}. We request reconsideration of the medical-necessity denial (CO-50) for service {service_code}. Enclosed clinical documentation shows the service met the coverage criteria. Please pay the contracted ${contracted:,.2f}."
+  - rationale: "Appeal citing the payer's own coverage policy for this procedure; ${shortfall:,.2f} at stake."
+    letter: "Re: claim line {id}. Service {service_code} meets your published coverage policy for this procedure (criteria enclosed). Please reverse the CO-50 denial and pay the contracted ${contracted:,.2f}."
+default:
+  - rationale: "Paid ${paid:,.2f}, the contract says ${contracted:,.2f}. Appeal the ${shortfall:,.2f} underpayment."
+    letter: "Re: claim line {id}. Payment of ${paid:,.2f} for service {service_code} is below the contracted ${contracted:,.2f}. Please pay the remaining ${shortfall:,.2f}."

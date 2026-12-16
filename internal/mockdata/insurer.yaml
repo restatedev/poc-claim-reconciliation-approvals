@@ -1,0 +1,5 @@
+# How the mock insurers answer a submitted appeal (they always pay in full). Edit live.
+answer_after_seconds: 20   # production: weeks
+# These payers never answer appeals: the case waits, suspended, until someone calls
+# insurer_decision by hand.
+never_answers: [payer-c]
